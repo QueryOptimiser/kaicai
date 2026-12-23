@@ -1,0 +1,77 @@
+# 两件事:
+# 1. 开彩后定时去新加坡博彩公司网站看有没有新成绩, 有才存进来并发布。
+# 2. 每次把改动推上 main: 跑测试 → 打包 → 发布。测试不过就不会发布。
+name: 更新和发布
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    # 时间是 UTC, 新加坡要加 8 小时。傍晚 6:47 到 9:57 每 10 分钟, 再加深夜和早上各一次补漏。
+    - cron: '47,57 10 * * *'
+    - cron: '7,17,27,37,47,57 11-13 * * *'
+    - cron: '23 15,23 * * *'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.decide.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: 拿最新成绩
+        if: github.event_name != 'push'
+        run: node scripts/fetch-results.mjs
+      - name: 要不要发布
+        id: decide
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && git diff --quiet -- public/data; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.decide.outputs.publish == 'true'
+        run: npm ci
+      - if: steps.decide.outputs.publish == 'true'
+        run: npm test
+      - if: steps.decide.outputs.publish == 'true'
+        run: npm run build
+      - name: 存下新成绩
+        if: steps.decide.outputs.publish == 'true' && github.event_name != 'push'
+        run: |
+          git diff --quiet -- public/data && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data
+          git commit -m "更新成绩"
+          git pull --rebase
+          git push
+      - if: steps.decide.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
